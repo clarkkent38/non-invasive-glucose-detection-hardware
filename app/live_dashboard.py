@@ -36,6 +36,103 @@ from app.supabase_client import (
     create_client, get_pending_reading,
     get_latest_reading, get_reading_history, patch_reading,
 )
+import re
+import json
+
+# =============================================================================
+# REPORTS DIRECTORY SETUP
+# =============================================================================
+REPORTS_OUTPUT_DIR = BASE_DIR / "data" / "reports"
+REPORTS_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+# =============================================================================
+# PDF GENERATION FUNCTION (reused from dashboard.py)
+# =============================================================================
+def generate_pdf_report(session_data: Dict[str, Any], input_data: Dict[str, Any], prediction_res: Dict[str, Any]) -> str:
+    """Compiles session details, biometrics, and prediction results into a PDF document."""
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+
+    safe_name = re.sub(r'[^a-zA-Z0-9_-]', '_', session_data.get("full_name", "Anonymous"))
+    timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+    pdf_filename = f"{safe_name}_{timestamp_str}.pdf"
+    pdf_path = REPORTS_OUTPUT_DIR / pdf_filename
+
+    doc = SimpleDocTemplate(str(pdf_path), pagesize=letter, rightMargin=36, leftMargin=36, topMargin=36, bottomMargin=36)
+    styles = getSampleStyleSheet()
+    primary_color = colors.HexColor("#1e3a8a")
+    light_bg = colors.HexColor("#f8fafc")
+    dark_text = colors.HexColor("#1e293b")
+
+    title_style = ParagraphStyle('TitleStyle', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=16, leading=20, textColor=primary_color)
+    sub_style = ParagraphStyle('SubStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=9, leading=12, textColor=colors.HexColor("#64748b"))
+    h2_style = ParagraphStyle('H2Style', parent=styles['Normal'], fontName='Helvetica-Bold', fontSize=11, leading=14, textColor=primary_color, spaceBefore=6, spaceAfter=3)
+    cell_style = ParagraphStyle('CellStyle', parent=styles['Normal'], fontName='Helvetica', fontSize=8, leading=10.5, textColor=dark_text)
+    alert_style = ParagraphStyle('AlertStyle', parent=styles['Normal'], fontName='Helvetica-Oblique', fontSize=7.5, leading=10, textColor=colors.HexColor("#991b1b"))
+
+    story = []
+    story.append(Paragraph("Non-Invasive Glucose Prediction — Clinical Summary", title_style))
+    story.append(Paragraph(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}", sub_style))
+    story.append(HRFlowable(width="100%", thickness=1.5, color=primary_color, spaceBefore=4, spaceAfter=6))
+
+    story.append(Paragraph("1. Subject Information", h2_style))
+    info_rows = [
+        [Paragraph("<b>Name:</b>", cell_style), Paragraph(str(session_data.get("full_name", "N/A")), cell_style),
+         Paragraph("<b>Time:</b>", cell_style), Paragraph(str(session_data.get("session_time", "N/A")), cell_style)],
+        [Paragraph("<b>Age:</b>", cell_style), Paragraph(f"{input_data.get('age', 'N/A')}", cell_style),
+         Paragraph("<b>BMI:</b>", cell_style), Paragraph(f"{input_data.get('bmi', 'N/A')} kg/m²", cell_style)],
+    ]
+    t_info = Table(info_rows, colWidths=[80, 170, 80, 170])
+    t_info.setStyle(TableStyle([('BACKGROUND', (0,0), (-1,-1), light_bg), ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#cbd5e1")), ('TOPPADDING', (0,0), (-1,-1), 2.5), ('BOTTOMPADDING', (0,0), (-1,-1), 2.5)]))
+    story.append(t_info)
+    story.append(Spacer(1, 6))
+
+    story.append(Paragraph("2. Prediction Results", h2_style))
+    if "predicted_bgl_mg_dl" in prediction_res:
+        bgl = prediction_res["predicted_bgl_mg_dl"]
+        ci = prediction_res.get("confidence_interval_5th_95th", [bgl-20, bgl+20])
+        pred_rows = [[Paragraph("<b>Predicted BGL:</b>", cell_style), Paragraph(f"<b>{bgl:.1f} mg/dL</b>", cell_style)],
+                     [Paragraph("<b>90% CI:</b>", cell_style), Paragraph(f"[{ci[0]:.1f} – {ci[1]:.1f}] mg/dL", cell_style)]]
+    else:
+        pred_rows = [[Paragraph("<b>Risk Band:</b>", cell_style), Paragraph(f"{prediction_res.get('risk_band', 'N/A')}", cell_style)]]
+    t_pred = Table(pred_rows, colWidths=[100, 320])
+    t_pred.setStyle(TableStyle([('BACKGROUND', (0,0), (-1,-1), colors.HexColor("#f0fdf4")), ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#cbd5e1")), ('TOPPADDING', (0,0), (-1,-1), 3), ('BOTTOMPADDING', (0,0), (-1,-1), 3)]))
+    story.append(t_pred)
+    story.append(Spacer(1, 6))
+
+    story.append(Paragraph("3. Research Prototype Disclaimer", h2_style))
+    disc = [[Paragraph("This is an experimental research prototype only. NOT an FDA-cleared medical device. Not a substitute for clinical laboratory testing.", alert_style)]]
+    t_disc = Table(disc, colWidths=[420])
+    t_disc.setStyle(TableStyle([('BACKGROUND', (0,0), (-1,-1), colors.HexColor("#fef2f2")), ('BOX', (0,0), (-1,-1), 1, colors.HexColor("#ef4444")), ('TOPPADDING', (0,0), (-1,-1), 4), ('BOTTOMPADDING', (0,0), (-1,-1), 4), ('LEFTPADDING', (0,0), (-1,-1), 6), ('RIGHTPADDING', (0,0), (-1,-1), 6)]))
+    story.append(t_disc)
+    doc.build(story)
+    return str(pdf_path)
+
+
+# =============================================================================
+# AUDIT LOG PERSISTENCE FUNCTION
+# =============================================================================
+def log_to_audit_csv(patient_name: str, input_data: Dict[str, Any], result: Dict[str, Any]):
+    """Append a prediction result to the audit log CSV for record-keeping."""
+    log_csv = BASE_DIR / "data" / "audit_log.csv"
+    log_row = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "patient_name": patient_name,
+        "predicted_bgl_mg_dl": result.get("predicted_bgl_mg_dl", ""),
+        "clarke_zone": result.get("clarke_zone", ""),
+        "glucose_category": result.get("glucose_category", ""),
+        "is_out_of_distribution": result.get("is_out_of_distribution", False),
+        "age": input_data.get("age", ""),
+        "gender": input_data.get("gender", ""),
+        "result_json": json.dumps(result),
+    }
+    df_new = pd.DataFrame([log_row])
+    if log_csv.exists():
+        df_new.to_csv(log_csv, mode="a", header=False, index=False)
+    else:
+        df_new.to_csv(log_csv, mode="w", header=True, index=False)
 
 # =============================================================================
 # PAGE CONFIG
@@ -49,53 +146,41 @@ st.set_page_config(
 
 CUSTOM_CSS = """
 <style>
-.main-title  { font-size:2.1rem; font-weight:800; color:#1e3a8a; margin-bottom:.1rem; }
-.sub-title   { font-size:1.0rem; color:#475569; margin-bottom:1rem; }
-.live-badge  { background:linear-gradient(135deg,#16a34a,#4ade80);
-               color:#fff; padding:6px 14px; border-radius:8px;
-               font-weight:700; font-size:.88rem; display:inline-block; }
-.pending-badge { background:linear-gradient(135deg,#92400e,#d97706);
-               color:#fff; padding:6px 14px; border-radius:8px;
-               font-weight:700; font-size:.88rem; display:inline-block; }
-.manual-badge { background:linear-gradient(135deg,#1e3a8a,#0284c7);
-               color:#fff; padding:6px 14px; border-radius:8px;
-               font-weight:700; font-size:.88rem; display:inline-block; }
-.result-badge { background:linear-gradient(135deg,#0369a1,#38bdf8);
-               color:#fff; padding:6px 14px; border-radius:8px;
-               font-weight:700; font-size:.88rem; display:inline-block;
-               margin-bottom:.6rem; }
-.model-badge-fs { background:linear-gradient(135deg,#1e3a8a,#0284c7);
-               color:#fff; padding:6px 14px; border-radius:8px;
-               font-weight:700; font-size:.88rem; display:inline-block;
-               margin-bottom:.6rem; }
-.badge-normal { background-color:#dcfce7; color:#166534;
-               padding:4px 12px; border-radius:9999px;
-               font-weight:700; border:1px solid #86efac; display:inline-block; }
-.badge-prediabetes { background-color:#fef9c3; color:#854d0e;
-               padding:4px 12px; border-radius:9999px;
-               font-weight:700; border:1px solid #fde047; display:inline-block; }
-.badge-diabetes { background-color:#fee2e2; color:#991b1b;
-               padding:4px 12px; border-radius:9999px;
-               font-weight:700; border:1px solid #fca5a5; display:inline-block; }
-.badge-hypo { background-color:#e0e7ff; color:#3730a3;
-               padding:4px 12px; border-radius:9999px;
-               font-weight:700; border:1px solid #a5b4fc; display:inline-block; }
-.disclaimer-banner { background-color:#fffbeb; border-left:5px solid #f59e0b;
-               padding:.8rem 1.1rem; border-radius:6px;
-               margin-top:.8rem; color:#92400e; font-size:.90rem; }
-.disclaimer-critical { background-color:#fef2f2; border-left:5px solid #ef4444;
-               padding:.8rem 1.1rem; border-radius:6px;
-               margin-top:.8rem; color:#b91c1c; font-size:.90rem; }
-.sensor-card { background:#0f172a; border:1px solid #334155;
-               border-radius:10px; padding:12px 16px; margin-bottom:6px; }
-.sensor-label { color:#94a3b8; font-size:.75rem; text-transform:uppercase;
-               letter-spacing:.05em; margin-bottom:2px; }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes slideUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+
+.main-title { font-size:2.1rem; font-weight:800; color:#1e3a8a; margin-bottom:.1rem; animation: fadeIn 0.6s ease-out; }
+.sub-title { font-size:1.0rem; color:#475569; margin-bottom:1rem; animation: fadeIn 0.8s ease-out; }
+.live-badge, .pending-badge, .manual-badge, .result-badge, .model-badge-fs { animation: slideUp 0.4s ease-out; transition: all 0.3s ease; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+.live-badge { background:linear-gradient(135deg,#16a34a,#4ade80); color:#fff; padding:6px 14px; border-radius:8px; font-weight:700; font-size:.88rem; display:inline-block; }
+.live-badge:hover { box-shadow: 0 4px 16px rgba(22, 163, 74, 0.35); transform: translateY(-2px); }
+.pending-badge { background:linear-gradient(135deg,#92400e,#d97706); color:#fff; padding:6px 14px; border-radius:8px; font-weight:700; font-size:.88rem; display:inline-block; }
+.pending-badge:hover { box-shadow: 0 4px 16px rgba(217, 119, 6, 0.35); transform: translateY(-2px); }
+.manual-badge { background:linear-gradient(135deg,#1e3a8a,#0284c7); color:#fff; padding:6px 14px; border-radius:8px; font-weight:700; font-size:.88rem; display:inline-block; }
+.manual-badge:hover { box-shadow: 0 4px 16px rgba(2, 132, 199, 0.35); transform: translateY(-2px); }
+.result-badge { background:linear-gradient(135deg,#0369a1,#38bdf8); color:#fff; padding:6px 14px; border-radius:8px; font-weight:700; font-size:.88rem; display:inline-block; margin-bottom:.6rem; }
+.model-badge-fs { background:linear-gradient(135deg,#1e3a8a,#0284c7); color:#fff; padding:6px 14px; border-radius:8px; font-weight:700; font-size:.88rem; display:inline-block; margin-bottom:.6rem; }
+.badge-normal { background-color:#dcfce7; color:#166534; padding:4px 12px; border-radius:9999px; font-weight:700; border:1px solid #86efac; display:inline-block; transition: all 0.3s ease; }
+.badge-normal:hover { box-shadow: 0 2px 6px rgba(22, 163, 74, 0.25); }
+.badge-prediabetes { background-color:#fef9c3; color:#854d0e; padding:4px 12px; border-radius:9999px; font-weight:700; border:1px solid #fde047; display:inline-block; transition: all 0.3s ease; }
+.badge-prediabetes:hover { box-shadow: 0 2px 6px rgba(217, 119, 6, 0.25); }
+.badge-diabetes { background-color:#fee2e2; color:#991b1b; padding:4px 12px; border-radius:9999px; font-weight:700; border:1px solid #fca5a5; display:inline-block; transition: all 0.3s ease; }
+.badge-diabetes:hover { box-shadow: 0 2px 6px rgba(220, 38, 38, 0.25); }
+.badge-hypo { background-color:#e0e7ff; color:#3730a3; padding:4px 12px; border-radius:9999px; font-weight:700; border:1px solid #a5b4fc; display:inline-block; transition: all 0.3s ease; }
+.badge-hypo:hover { box-shadow: 0 2px 6px rgba(79, 70, 229, 0.25); }
+.disclaimer-banner { background-color:#fffbeb; border-left:5px solid #f59e0b; padding:.8rem 1.1rem; border-radius:6px; margin-top:.8rem; color:#92400e; font-size:.90rem; animation: slideUp 0.5s ease-out; box-shadow: 0 1px 3px rgba(245, 158, 11, 0.1); transition: all 0.3s ease; }
+.disclaimer-critical { background-color:#fef2f2; border-left:5px solid #ef4444; padding:.8rem 1.1rem; border-radius:6px; margin-top:.8rem; color:#b91c1c; font-size:.90rem; animation: slideUp 0.4s ease-out; box-shadow: 0 1px 3px rgba(239, 68, 68, 0.15); transition: all 0.3s ease; }
+.sensor-card { background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px 16px; margin-bottom:6px; animation: fadeIn 0.5s ease-out; transition: all 0.3s ease; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); }
+.sensor-card:hover { border-color:#475569; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); transform: translateY(-2px); }
+.sensor-label { color:#94a3b8; font-size:.75rem; text-transform:uppercase; letter-spacing:.05em; margin-bottom:2px; }
 .sensor-value { color:#f1f5f9; font-size:1.35rem; font-weight:700; }
-.sensor-unit  { color:#64748b; font-size:.78rem; margin-left:3px; }
-.step-done    { color:#22c55e; font-weight:700; }
-.step-active  { color:#fbbf24; font-weight:700; }
+.sensor-unit { color:#64748b; font-size:.78rem; margin-left:3px; }
+.step-done { color:#22c55e; font-weight:700; animation: slideUp 0.4s ease-out; }
+.step-active { color:#fbbf24; font-weight:700; animation: pulse 1s infinite; }
 .step-waiting { color:#475569; }
-.ts-small     { color:#64748b; font-size:.78rem; }
+.ts-small { color:#64748b; font-size:.78rem; }
+hr { border: 0; height: 1px; background: linear-gradient(to right, transparent, #cbd5e1, transparent); margin: 1rem 0; }
 </style>
 """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
@@ -243,10 +328,12 @@ def zone_short(zone_str: str) -> str:
 
 
 def render_result_block(result: dict, patient_name: str, ts: str,
-                        row: Optional[dict] = None, key_suffix: str = ""):
+                        row: Optional[dict] = None, key_suffix: str = "",
+                        input_data: Optional[dict] = None, show_pdf_button: bool = False):
     """
-    Full prediction output block.  Called both after Submit and from the
-    Audit Log tab.  key_suffix keeps plotly chart keys unique.
+    Full prediction output block with optional PDF download and input_data for PDF generation.
+    show_pdf_button: if True, renders a PDF download button.
+    input_data: session and input data for PDF generation.
     """
     pred_bgl = result.get("predicted_bgl_mg_dl")
     if pred_bgl is None:
@@ -285,6 +372,21 @@ def render_result_block(result: dict, patient_name: str, ts: str,
 
     st.markdown(f"#### Clinical Status: {badge}", unsafe_allow_html=True)
     st.caption(f"**Interpretation:** {msg}")
+
+    # PDF Button
+    if show_pdf_button and input_data:
+        col_pdf1, col_pdf2, col_pdf3 = st.columns([3, 1, 1])
+        with col_pdf2:
+            if st.button("📥 PDF", key=f"pdf_{key_suffix}", help="Download clinical PDF"):
+                try:
+                    session_data = {"full_name": patient_name, "session_time": ts}
+                    pdf_path = generate_pdf_report(session_data, input_data, result)
+                    with open(pdf_path, "rb") as f:
+                        pdf_bytes = f.read()
+                    st.download_button("📥 Report PDF", pdf_bytes, Path(pdf_path).name, "application/pdf", key=f"dl_{key_suffix}")
+                    st.success(f"✅ PDF ready ({len(pdf_bytes):,} B)")
+                except Exception as e:
+                    st.error(f"PDF error: {e}")
 
     # 4-column metrics
     m1, m2, m3, m4 = st.columns(4)
@@ -508,12 +610,31 @@ with tab_live:
         st.markdown("---")
         st.markdown("### 📊 Prediction & Clinical Decision Output")
 
+        # Build input_data for PDF and logging
+        sensor_row = r.get("sensor_row", {})
+        input_data_live = {
+            "age": r.get("age"),
+            "gender": r.get("gender"),
+            "bmi": r.get("bmi"),
+            "diabetes_diagnosis": r.get("diabetes_diagnosis"),
+            "fasting": r.get("fasting"),
+            "saliva_ph": sensor_row.get("saliva_ph"),
+            "hr_bpm": sensor_row.get("hr_bpm"),
+            "temperature_c": sensor_row.get("temperature_c"),
+            "perfusion_index": sensor_row.get("perfusion_index"),
+        }
+        
+        # Log to audit CSV
+        log_to_audit_csv(r["patient_name"], input_data_live, r["result"])
+
         render_result_block(
             result       = r["result"],
             patient_name = r["patient_name"],
             ts           = r["ts"],
             row          = r.get("sensor_row"),
             key_suffix   = f"live_{r.get('row_id','0')}",
+            input_data   = input_data_live,
+            show_pdf_button = True,
         )
 
         # Longitudinal trend for this patient
@@ -753,10 +874,37 @@ with tab_manual:
                 "perfusion_index": m_pi, "pulse_width_ms": m_pw,
                 "hrv_sdnn": m_sdnn, "hrv_rmssd": m_rmss,
             }
-            with st.spinner("Running inference..."):
+            with st.spinner("⚙️ Running inference..."):
                 result = predictor.predict_full_sensor(payload)
 
             ts_now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            
+            # Persist to audit log CSV
+            log_to_audit_csv(m_name, payload, result)
+            
+            # Insert into Supabase if available
+            if sb is not None:
+                try:
+                    update_data = {
+                        "patient_name": m_name,
+                        "age": m_age,
+                        "gender": m_gender.lower(),
+                        "diabetes_diagnosis": diag_map[m_diag],
+                        "fasting": 1 if m_fast == "Fasting" else 0,
+                        "predicted_bgl_mg_dl": result.get("predicted_bgl_mg_dl"),
+                        "confidence_interval_5th": result.get("confidence_interval_5th_95th", [None, None])[0],
+                        "confidence_interval_95th": result.get("confidence_interval_5th_95th", [None, None])[1],
+                        "clarke_zone": result.get("clarke_zone"),
+                        "glucose_category": result.get("glucose_category"),
+                        "is_out_of_distribution": result.get("is_out_of_distribution", False),
+                        "status": "complete",
+                        "result_json": json.dumps(result),
+                        "created_at": ts_now,
+                    }
+                    sb.table("readings").insert(update_data).execute()
+                except Exception as e:
+                    st.warning(f"⚠️ Could not save to Supabase: {e}")
+
             st.markdown("---")
             st.markdown("### 📊 Prediction Output")
             render_result_block(
@@ -764,6 +912,8 @@ with tab_manual:
                 row={"saliva_ph": m_ph, "hr_bpm": m_hr,
                      "temperature_c": m_tmp, "perfusion_index": m_pi},
                 key_suffix=f"manual_{ts_now}",
+                input_data=payload,
+                show_pdf_button=True,
             )
 
 # =============================================================================
@@ -891,12 +1041,27 @@ with tab_audit:
                             st.error(f"Prediction error: {e}")
                             continue
 
+                    # Build input_data for PDF
+                    input_data_audit = {
+                        "age": row_data.get("age"),
+                        "gender": row_data.get("gender"),
+                        "bmi": row_data.get("bmi"),
+                        "diabetes_diagnosis": row_data.get("diabetes_diagnosis"),
+                        "fasting": row_data.get("fasting"),
+                        "saliva_ph": row_data.get("saliva_ph"),
+                        "hr_bpm": row_data.get("hr_bpm"),
+                        "temperature_c": row_data.get("temperature_c"),
+                        "perfusion_index": row_data.get("perfusion_index"),
+                    }
+
                     render_result_block(
                         result       = full_result,
                         patient_name = selected_patient,
                         ts           = str(ts_r),
                         row          = dict(row_data),
                         key_suffix   = f"audit_{row_data.get('id', idx)}",
+                        input_data   = input_data_audit,
+                        show_pdf_button = True,
                     )
                 else:
                     # Show stored values only
