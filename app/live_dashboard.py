@@ -646,12 +646,13 @@ with tab_live:
                 st.plotly_chart(fig_t, use_container_width=True,
                                 key=f"trend_live_{r.get('row_id','0')}")
 
-        st.stop()
-
     # =========================================================================
-    # POLL SUPABASE for pending row
+    # POLL SUPABASE for pending row (only if sb is available)
     # =========================================================================
-    pending = get_pending_reading(sb)
+    if sb is not None:
+        pending = get_pending_reading(sb)
+    else:
+        pending = None
 
     # ── STEP 1: no pending row ────────────────────────────────────────────────
     if pending is None:
@@ -685,7 +686,6 @@ with tab_live:
                 st.caption(f"Row ID: {last.get('id')} · {ts_str} · Device: {last.get('device_id','—')}")
             except Exception:
                 pass
-        st.stop()
 
     # ── STEP 2: pending row found — show sensor data + form ───────────────────
     pipeline_ui(2)
