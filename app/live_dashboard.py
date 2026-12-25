@@ -649,10 +649,9 @@ with tab_live:
     # =========================================================================
     # POLL SUPABASE for pending row (only if sb is available)
     # =========================================================================
+    pending = None
     if sb is not None:
         pending = get_pending_reading(sb)
-    else:
-        pending = None
 
     # ── STEP 1: no pending row ────────────────────────────────────────────────
     if pending is None:
@@ -688,138 +687,139 @@ with tab_live:
                 pass
 
     # ── STEP 2: pending row found — show sensor data + form ───────────────────
-    pipeline_ui(2)
-    st.markdown(
-        "<div class='pending-badge'>"
-        "📋 STEP 2 — Sensor data received! Enter patient details to generate prediction."
-        "</div>",
-        unsafe_allow_html=True,
-    )
-    st.markdown("")
+    if pending is not None:
+        pipeline_ui(2)
+        st.markdown(
+            "<div class='pending-badge'>"
+            "📋 STEP 2 — Sensor data received! Enter patient details to generate prediction."
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        st.markdown("")
 
-    try:
-        ts = pd.to_datetime(pending.get("created_at", ""), utc=True).strftime("%Y-%m-%d %H:%M:%S UTC")
-    except Exception:
-        ts = str(pending.get("created_at", ""))
+        try:
+            ts = pd.to_datetime(pending.get("created_at", ""), utc=True).strftime("%Y-%m-%d %H:%M:%S UTC")
+        except Exception:
+            ts = str(pending.get("created_at", ""))
 
-    st.markdown(
-        f"<div class='ts-small'>📅 Reading: <b>{ts}</b> &nbsp;·&nbsp; "
-        f"Device: <b>{pending.get('device_id','—')}</b> &nbsp;·&nbsp; "
-        f"Row ID: <b>{pending.get('id','—')}</b></div>",
-        unsafe_allow_html=True,
-    )
-    st.markdown("")
+        st.markdown(
+            f"<div class='ts-small'>📅 Reading: <b>{ts}</b> &nbsp;·&nbsp; "
+            f"Device: <b>{pending.get('device_id','—')}</b> &nbsp;·&nbsp; "
+            f"Row ID: <b>{pending.get('id','—')}</b></div>",
+            unsafe_allow_html=True,
+        )
+        st.markdown("")
 
-    # Sensor cards
-    st.markdown("#### 🔬 Collected Sensor Readings (from ESP32)")
-    r1c1, r1c2, r1c3, r1c4 = st.columns(4)
-    r1c1.markdown(sc("Saliva pH",        pending.get("saliva_ph"),           "pH",  ".3f"), unsafe_allow_html=True)
-    r1c2.markdown(sc("Heart Rate",       pending.get("hr_bpm"),              "BPM", ".1f"), unsafe_allow_html=True)
-    r1c3.markdown(sc("Temperature",      pending.get("temperature_c"),       "°C",  ".2f"), unsafe_allow_html=True)
-    r1c4.markdown(sc("Perfusion Index",  pending.get("perfusion_index"),     "%",   ".3f"), unsafe_allow_html=True)
+        # Sensor cards
+        st.markdown("#### 🔬 Collected Sensor Readings (from ESP32)")
+        r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+        r1c1.markdown(sc("Saliva pH",        pending.get("saliva_ph"),           "pH",  ".3f"), unsafe_allow_html=True)
+        r1c2.markdown(sc("Heart Rate",       pending.get("hr_bpm"),              "BPM", ".1f"), unsafe_allow_html=True)
+        r1c3.markdown(sc("Temperature",      pending.get("temperature_c"),       "°C",  ".2f"), unsafe_allow_html=True)
+        r1c4.markdown(sc("Perfusion Index",  pending.get("perfusion_index"),     "%",   ".3f"), unsafe_allow_html=True)
 
-    r2c1, r2c2, r2c3, r2c4 = st.columns(4)
-    r2c1.markdown(sc("PPG DC Baseline",  pending.get("ppg_raw_dc_baseline"), "ADC", ".0f"), unsafe_allow_html=True)
-    r2c2.markdown(sc("PPG AC Amplitude", pending.get("ppg_raw_ac_p2p"),      "ADC", ".1f"), unsafe_allow_html=True)
-    r2c3.markdown(sc("Pulse Width",      pending.get("pulse_width_ms"),      "ms",  ".1f"), unsafe_allow_html=True)
-    r2c4.markdown(sc("Row ID",           pending.get("id"),                  "",    "d"),   unsafe_allow_html=True)
+        r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+        r2c1.markdown(sc("PPG DC Baseline",  pending.get("ppg_raw_dc_baseline"), "ADC", ".0f"), unsafe_allow_html=True)
+        r2c2.markdown(sc("PPG AC Amplitude", pending.get("ppg_raw_ac_p2p"),      "ADC", ".1f"), unsafe_allow_html=True)
+        r2c3.markdown(sc("Pulse Width",      pending.get("pulse_width_ms"),      "ms",  ".1f"), unsafe_allow_html=True)
+        r2c4.markdown(sc("Row ID",           pending.get("id"),                  "",    "d"),   unsafe_allow_html=True)
 
-    st.markdown("---")
-    st.markdown("#### 👤 Enter Patient Details")
-    st.caption("Fill in the fields and click **Submit** — prediction runs and results appear on the ESP32 display within 5 seconds.")
+        st.markdown("---")
+        st.markdown("#### 👤 Enter Patient Details")
+        st.caption("Fill in the fields and click **Submit** — prediction runs and results appear on the ESP32 display within 5 seconds.")
 
-    with st.form("patient_form"):
-        fc1, fc2 = st.columns(2)
-        with fc1:
-            name_in   = st.text_input("Patient / Subject Name *", placeholder="e.g. John Doe")
-            age_in    = st.number_input("Age (years)", 18, 100, 45)
-            gender_in = st.selectbox("Biological Gender", ["Male", "Female"])
-            diag_in   = st.selectbox("Clinical Diagnosis",
-                                     ["None / Unknown", "Prediabetes",
-                                      "Type 1 Diabetes", "Type 2 Diabetes"])
-        with fc2:
-            height_in = st.number_input("Height (cm)", 100.0, 220.0, 170.0, 0.5)
-            weight_in = st.number_input("Weight (kg)",  30.0, 200.0,  70.0, 0.5)
-            bmi_calc  = round(weight_in / ((height_in / 100) ** 2), 1)
-            st.markdown(f"**Computed BMI:** {bmi_calc} kg/m²")
-            fasting_in = st.selectbox("Fasting State", ["Fasting", "Non-Fasting"])
-            insulin_in = st.checkbox("Taking Insulin")
-            oral_in    = st.checkbox("Taking Oral Medication")
-            family_in  = st.checkbox("Family History of Diabetes")
-            smoke_in   = st.checkbox("Smoker")
+        with st.form("patient_form"):
+            fc1, fc2 = st.columns(2)
+            with fc1:
+                name_in   = st.text_input("Patient / Subject Name *", placeholder="e.g. John Doe")
+                age_in    = st.number_input("Age (years)", 18, 100, 45)
+                gender_in = st.selectbox("Biological Gender", ["Male", "Female"])
+                diag_in   = st.selectbox("Clinical Diagnosis",
+                                         ["None / Unknown", "Prediabetes",
+                                          "Type 1 Diabetes", "Type 2 Diabetes"])
+            with fc2:
+                height_in = st.number_input("Height (cm)", 100.0, 220.0, 170.0, 0.5)
+                weight_in = st.number_input("Weight (kg)",  30.0, 200.0,  70.0, 0.5)
+                bmi_calc  = round(weight_in / ((height_in / 100) ** 2), 1)
+                st.markdown(f"**Computed BMI:** {bmi_calc} kg/m²")
+                fasting_in = st.selectbox("Fasting State", ["Fasting", "Non-Fasting"])
+                insulin_in = st.checkbox("Taking Insulin")
+                oral_in    = st.checkbox("Taking Oral Medication")
+                family_in  = st.checkbox("Family History of Diabetes")
+                smoke_in   = st.checkbox("Smoker")
 
-        submitted = st.form_submit_button("⚡ Submit & Generate Prediction",
-                                          type="primary", use_container_width=True)
+            submitted = st.form_submit_button("⚡ Submit & Generate Prediction",
+                                              type="primary", use_container_width=True)
 
-    if submitted:
-        if not name_in.strip():
-            st.warning("Please enter a patient name.")
-            st.stop()
+        if submitted:
+            if not name_in.strip():
+                st.warning("Please enter a patient name.")
+                st.stop()
 
-        diag_map = {"None / Unknown": "None", "Prediabetes": "Prediabetes",
-                    "Type 1 Diabetes": "Type 1", "Type 2 Diabetes": "Type 2"}
+            diag_map = {"None / Unknown": "None", "Prediabetes": "Prediabetes",
+                        "Type 1 Diabetes": "Type 1", "Type 2 Diabetes": "Type 2"}
 
-        demo: Dict[str, Any] = {
-            "age":                float(age_in),
-            "bmi":                float(bmi_calc),
-            "gender":             gender_in.lower(),
-            "diabetes_diagnosis": diag_map[diag_in],
-            "fasting":            1 if fasting_in == "Fasting" else 0,
-            "med_taking_insulin": int(insulin_in),
-            "med_taking_oral":    int(oral_in),
-            "med_taking_any":     int(insulin_in or oral_in),
-            "family_history":     int(family_in),
-            "smoking":            int(smoke_in),
-        }
-        sensor_fields = [
-            "saliva_ph", "hr_bpm", "ppg_raw_dc_baseline", "ppg_raw_ac_p2p",
-            "perfusion_index", "pulse_width_ms", "temperature_c",
-            "hrv_sdnn", "hrv_rmssd", "hrv_pnn50", "hrv_lf", "hrv_hf", "hrv_lf_hf_ratio",
-        ]
-        sensor = {f: float(pending[f]) for f in sensor_fields if pending.get(f) is not None}
-        payload = {**demo, **sensor}
+            demo: Dict[str, Any] = {
+                "age":                float(age_in),
+                "bmi":                float(bmi_calc),
+                "gender":             gender_in.lower(),
+                "diabetes_diagnosis": diag_map[diag_in],
+                "fasting":            1 if fasting_in == "Fasting" else 0,
+                "med_taking_insulin": int(insulin_in),
+                "med_taking_oral":    int(oral_in),
+                "med_taking_any":     int(insulin_in or oral_in),
+                "family_history":     int(family_in),
+                "smoking":            int(smoke_in),
+            }
+            sensor_fields = [
+                "saliva_ph", "hr_bpm", "ppg_raw_dc_baseline", "ppg_raw_ac_p2p",
+                "perfusion_index", "pulse_width_ms", "temperature_c",
+                "hrv_sdnn", "hrv_rmssd", "hrv_pnn50", "hrv_lf", "hrv_hf", "hrv_lf_hf_ratio",
+            ]
+            sensor = {f: float(pending[f]) for f in sensor_fields if pending.get(f) is not None}
+            payload = {**demo, **sensor}
 
-        with st.spinner("Running prediction model..."):
-            result = predictor.predict_full_sensor(payload)
+            with st.spinner("Running prediction model..."):
+                result = predictor.predict_full_sensor(payload)
 
-        pred_bgl = result.get("predicted_bgl_mg_dl", 0.0)
-        ci       = result.get("confidence_interval_5th_95th", [pred_bgl-20, pred_bgl+20])
-        zone_str = result.get("clarke_zone", "Zone A")
-        is_ood   = result.get("is_out_of_distribution", False)
-        ood_warn = result.get("ood_warning", "")
-        cat      = glucose_category(pred_bgl)
+            pred_bgl = result.get("predicted_bgl_mg_dl", 0.0)
+            ci       = result.get("confidence_interval_5th_95th", [pred_bgl-20, pred_bgl+20])
+            zone_str = result.get("clarke_zone", "Zone A")
+            is_ood   = result.get("is_out_of_distribution", False)
+            ood_warn = result.get("ood_warning", "")
+            cat      = glucose_category(pred_bgl)
 
-        # Patch row in Supabase
-        patch_reading(sb, pending["id"], {
-            "status":               "complete",
-            "patient_name":         name_in.strip(),
-            "age":                  float(age_in),
-            "bmi":                  float(bmi_calc),
-            "gender":               gender_in.lower(),
-            "diabetes_diagnosis":   diag_map[diag_in],
-            "fasting":              1 if fasting_in == "Fasting" else 0,
-            "med_taking_insulin":   int(insulin_in),
-            "med_taking_oral":      int(oral_in),
-            "family_history":       int(family_in),
-            "smoking":              int(smoke_in),
-            "predicted_bgl_mg_dl":  pred_bgl,
-            "ci_low_mg_dl":         ci[0],
-            "ci_high_mg_dl":        ci[1],
-            "clarke_zone":          zone_str,
-            "glucose_category":     cat,
-            "is_ood":               is_ood,
-            "ood_warning":          ood_warn,
-        })
+            # Patch row in Supabase
+            patch_reading(sb, pending["id"], {
+                "status":               "complete",
+                "patient_name":         name_in.strip(),
+                "age":                  float(age_in),
+                "bmi":                  float(bmi_calc),
+                "gender":               gender_in.lower(),
+                "diabetes_diagnosis":   diag_map[diag_in],
+                "fasting":              1 if fasting_in == "Fasting" else 0,
+                "med_taking_insulin":   int(insulin_in),
+                "med_taking_oral":      int(oral_in),
+                "family_history":       int(family_in),
+                "smoking":              int(smoke_in),
+                "predicted_bgl_mg_dl":  pred_bgl,
+                "ci_low_mg_dl":         ci[0],
+                "ci_high_mg_dl":        ci[1],
+                "clarke_zone":          zone_str,
+                "glucose_category":     cat,
+                "is_ood":               is_ood,
+                "ood_warning":          ood_warn,
+            })
 
-        # ── Lock result in session_state so autorefresh never erases it ───────
-        st.session_state["last_result"] = {
-            "result":      result,
-            "patient_name": name_in.strip(),
-            "ts":           ts,
-            "sensor_row":   dict(pending),
-            "row_id":       pending.get("id"),
-        }
-        st.rerun()   # triggers immediate redisplay via the "last_result" branch above
+            # ── Lock result in session_state so autorefresh never erases it ───────
+            st.session_state["last_result"] = {
+                "result":      result,
+                "patient_name": name_in.strip(),
+                "ts":           ts,
+                "sensor_row":   dict(pending),
+                "row_id":       pending.get("id"),
+            }
+            st.rerun()   # triggers immediate redisplay via the "last_result" branch above
 
 # =============================================================================
 # TAB 2 — MANUAL ENTRY
